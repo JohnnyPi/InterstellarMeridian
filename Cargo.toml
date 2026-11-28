@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
 publish = false
+default-run = "interstellar_meridian"
 
 [features]
 default = []
@@ -12,3 +13,8 @@ client = ["bevy/3d", "bevy/ui"]
 
 [dependencies]
 bevy = { version = "=0.20.1", default-features = false, features = ["std", "default_app"] }
+
+[[bin]]
+name = "interstellar_meridian_client"
+path = "src/bin/interstellar_meridian_client.rs"
+required-features = ["client"]
