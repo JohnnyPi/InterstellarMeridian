@@ -30,11 +30,13 @@ impl Default for RuntimeConfig {
 pub enum BootError {
     InvalidInitialState,
     InvalidSchedule,
+    InvalidSeed,
 }
 
 #[derive(Resource)]
 pub struct Runtime {
     simulation: Simulation,
+    fixture: crate::fixture::Fixture,
     phase: Phase,
     mode: ExecutionMode,
     clock: Clock,
@@ -53,8 +55,17 @@ impl Runtime {
 
     pub fn new_with_schedule(
         config: RuntimeConfig,
+        scheduled: Vec<ScheduledOperation>,
+    ) -> Result<Self, BootError> {
+        Self::new_seeded(config, crate::randomness::SeedConfig::fixture(), scheduled)
+    }
+
+    pub fn new_seeded(
+        config: RuntimeConfig,
+        seed: crate::randomness::SeedConfig,
         mut scheduled: Vec<ScheduledOperation>,
     ) -> Result<Self, BootError> {
+        let fixture = crate::fixture::Fixture::new(seed).map_err(|_| BootError::InvalidSeed)?;
         let simulation = Simulation::new(config.initial_balance, config.initial_reserve)
             .ok_or(BootError::InvalidInitialState)?;
         scheduled.sort_by_key(|operation| (operation.tick, operation.sequence));
@@ -67,6 +78,7 @@ impl Runtime {
         }
         Ok(Self {
             simulation,
+            fixture,
             phase: Phase::Ready,
             mode: ExecutionMode::Paused,
             clock: Clock::default(),
@@ -98,6 +110,11 @@ impl Runtime {
             return Err(CommandError::IntegrityFailure);
         }
         Ok(self.simulation.observe())
+    }
+
+    pub fn fixture_observation(&self) -> Result<crate::fixture::FixtureObservation, CommandError> {
+        self.observe()?;
+        Ok(self.fixture.observe())
     }
 
     pub fn tick_observation(&self) -> Result<TickObservation, CommandError> {
@@ -262,6 +279,7 @@ impl Runtime {
         let mut outcomes = Vec::new();
         for intent in intents {
             let result = match intent.work {
+                Work::Fixture(command) => self.fixture.apply(command),
                 Work::Transfer(command) => self.simulation.apply(command).map(|_| ()),
                 Work::ScheduleNext { sequence, command } => {
                     self.schedule_followup(target, sequence, command)
@@ -351,6 +369,33 @@ pub fn build_headless(config: RuntimeConfig) -> Result<App, BootError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f13_sampler_exhaustion_quarantines_runtime() {
+        let mut runtime = Runtime::new(RuntimeConfig::default()).unwrap();
+        runtime.fixture.exhaust_next_attempt_for_test();
+        runtime
+            .submit_batch(&[Intent {
+                sequence: 0,
+                work: Work::Fixture(crate::fixture::FixtureCommand::Attempt {
+                    domain: 2,
+                    bound: 10,
+                    reject: false,
+                }),
+            }])
+            .unwrap();
+        assert!(matches!(
+            runtime.advance(1),
+            Err(AdvanceError::Fatal { .. })
+        ));
+        assert_eq!(runtime.phase(), Phase::Failed);
+        assert_eq!(runtime.last_committed_tick(), 0);
+        assert_eq!(
+            runtime.fixture_observation(),
+            Err(CommandError::IntegrityFailure)
+        );
+        assert_eq!(runtime.advance(1), Err(AdvanceError::IntegrityFailure));
+    }
 
     #[test]
     fn e13_overflow_target_is_rejected_before_any_step() {

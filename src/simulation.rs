@@ -19,6 +19,7 @@ pub enum CommandError {
     NotRunning,
     IntegrityFailure,
     InvalidOrdering,
+    InvalidFixture,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub struct Intent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Work {
     Transfer(Command),
+    Fixture(crate::fixture::FixtureCommand),
     /// Synthetic follow-up fixture; it must never execute in the creating tick.
     ScheduleNext {
         sequence: u64,
