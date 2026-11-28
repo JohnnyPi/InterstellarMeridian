@@ -18,6 +18,7 @@ pub enum CommandError {
     InsufficientBalance,
     NotRunning,
     IntegrityFailure,
+    InvalidOrdering,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,59 @@ pub enum Phase {
     Running,
     Stopped,
     Failed,
+}
+
+/// Work admitted for the next tick. Sequence is explicit within its phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Intent {
+    pub sequence: u64,
+    pub work: Work,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    Transfer(Command),
+    /// Synthetic follow-up fixture; it must never execute in the creating tick.
+    ScheduleNext {
+        sequence: u64,
+        command: Command,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduledOperation {
+    pub tick: u64,
+    pub sequence: u64,
+    pub command: Command,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationPhase {
+    Command,
+    Scheduled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperationOutcome {
+    pub phase: OperationPhase,
+    pub sequence: u64,
+    pub result: Result<(), CommandError>,
+}
+
+/// Committed fixture observation, not a persistence format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickObservation {
+    pub tick: u64,
+    pub duration_ns: u128,
+    pub counter: u64,
+    pub material: Observation,
+    pub pending_operations: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TickReport {
+    pub observation: TickObservation,
+    pub outcomes: Vec<OperationOutcome>,
 }
 
 pub(crate) struct Simulation {
@@ -40,6 +94,14 @@ impl Simulation {
 
     fn valid(material: Observation) -> bool {
         material.balance.checked_add(material.reserve) == Some(20)
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), CommandError> {
+        if Self::valid(self.material) {
+            Ok(())
+        } else {
+            Err(CommandError::IntegrityFailure)
+        }
     }
 
     pub(crate) fn observe(&self) -> Observation {

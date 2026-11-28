@@ -42,7 +42,9 @@ fn invalid_boot_never_publishes_a_runtime() {
 fn valid_transfer_commits_both_values_and_rejection_preserves_them() {
     let mut app = build_headless(RuntimeConfig::default()).unwrap();
     let mut runtime = app.world_mut().resource_mut::<Runtime>();
-    let committed = runtime.submit(Command::TransferToBalance(3)).unwrap();
+    runtime.submit(Command::TransferToBalance(3)).unwrap();
+    assert_eq!(runtime.observe().unwrap().balance, 10);
+    let committed = runtime.advance(1).unwrap()[0].observation.material;
     assert_eq!(
         committed,
         Observation {
@@ -53,11 +55,13 @@ fn valid_transfer_commits_both_values_and_rejection_preserves_them() {
     assert_eq!(runtime.observe().unwrap(), committed);
     assert_eq!(runtime.phase(), Phase::Running);
     for amount in [0, 8, u64::MAX] {
-        assert!(runtime.submit(Command::TransferToBalance(amount)).is_err());
+        runtime.submit(Command::TransferToBalance(amount)).unwrap();
+        assert!(runtime.advance(1).unwrap()[0].outcomes[0].result.is_err());
         assert_eq!(runtime.observe().unwrap(), committed);
     }
+    runtime.submit(Command::TransferToReserve(3)).unwrap();
     assert_eq!(
-        runtime.submit(Command::TransferToReserve(3)).unwrap(),
+        runtime.advance(1).unwrap()[0].observation.material,
         Observation {
             balance: 10,
             reserve: 10
@@ -68,7 +72,8 @@ fn valid_transfer_commits_both_values_and_rejection_preserves_them() {
 #[test]
 fn stopped_runtime_rejects_commands_without_mutation() {
     let mut runtime = Runtime::new(RuntimeConfig::default()).unwrap();
-    let before = runtime.submit(Command::TransferToBalance(2)).unwrap();
+    runtime.submit(Command::TransferToBalance(2)).unwrap();
+    let before = runtime.advance(1).unwrap()[0].observation.material;
     runtime.stop();
     assert_eq!(runtime.phase(), Phase::Stopped);
     assert_eq!(

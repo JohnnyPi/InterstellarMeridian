@@ -1,6 +1,7 @@
 //! Shared production library boundary for Interstellar Meridian.
 
 pub mod application;
+pub mod clock;
 pub mod simulation;
 
-pub const BOOTSTRAP_MESSAGE: &str = "Interstellar Meridian | T4.2 runtime ready";
+pub const BOOTSTRAP_MESSAGE: &str = "Interstellar Meridian | T4.3 clock ready";
