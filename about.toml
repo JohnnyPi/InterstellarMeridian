@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Notice selection only. deny.toml and the exact inventory enforce scope.
+accepted = ["MIT", "Apache-2.0"]
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
+
+["bevy_mikktspace"]
+accepted = ["Zlib"]
+
+["const_panic"]
+accepted = ["Zlib"]
+
+["encase"]
+accepted = ["MIT-0"]
+
+["encase_derive"]
+accepted = ["MIT-0"]
+
+["encase_derive_impl"]
+accepted = ["MIT-0"]
+
+["foldhash"]
+accepted = ["Zlib"]
+
+["icu_collections"]
+accepted = ["Unicode-3.0"]
+
+["icu_locale_core"]
+accepted = ["Unicode-3.0"]
+
+["icu_locale_fallback"]
+accepted = ["Unicode-3.0"]
+
+["icu_locale_fallback_data"]
+accepted = ["Unicode-3.0"]
+
+["icu_normalizer"]
+accepted = ["Unicode-3.0"]
+
+["icu_normalizer_data"]
+accepted = ["Unicode-3.0"]
+
+["icu_properties"]
+accepted = ["Unicode-3.0"]
+
+["icu_properties_data"]
+accepted = ["Unicode-3.0"]
+
+["icu_provider"]
+accepted = ["Unicode-3.0"]
+
+["icu_segmenter"]
+accepted = ["Unicode-3.0"]
+
+["icu_segmenter_data"]
+accepted = ["Unicode-3.0"]
+
+["libloading"]
+accepted = ["ISC"]
+
+["litemap"]
+accepted = ["Unicode-3.0"]
+
+["potential_utf"]
+accepted = ["Unicode-3.0"]
+
+["slotmap"]
+accepted = ["Zlib"]
+
+["tinystr"]
+accepted = ["Unicode-3.0"]
+
+["typewit"]
+accepted = ["Zlib"]
+
+["unicode-ident"]
+accepted = ["Unicode-3.0"]
+
+["writeable"]
+accepted = ["Unicode-3.0"]
+
+["yoke"]
+accepted = ["Unicode-3.0"]
+
+["yoke-derive"]
+accepted = ["Unicode-3.0"]
+
+["zerofrom"]
+accepted = ["Unicode-3.0"]
+
+["zerofrom-derive"]
+accepted = ["Unicode-3.0"]
+
+["zerotrie"]
+accepted = ["Unicode-3.0"]
+
+["zerovec"]
+accepted = ["Unicode-3.0"]
+
+["zerovec-derive"]
+accepted = ["Unicode-3.0"]

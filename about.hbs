@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Interstellar Meridian — candidate third-party notices</title>
+<h1>Candidate third-party notices</h1>
+<p>Development inventory, not distribution clearance. Source-level attribution and embedded assets require separate review.</p>
+{{#each licenses}}
+<section><h2>{{name}} ({{id}})</h2><ul>
+{{#each used_by}}<li>{{crate.name}} {{crate.version}}</li>{{/each}}
+</ul><pre>{{text}}</pre></section>
+{{/each}}
+</html>
