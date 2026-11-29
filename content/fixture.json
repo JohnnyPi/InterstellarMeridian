@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "definitions": [
+    {"id":"core:fixture.alpha","kind":"fixture","display_name":"Alpha","initial_value": 10},
+    {"id":"core:fixture.beta","kind":"fixture","display_name":"Beta","initial_value": 20,"prerequisite":"core:fixture.alpha"}
+  ]
+}

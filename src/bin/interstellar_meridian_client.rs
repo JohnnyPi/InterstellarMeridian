@@ -10,8 +10,8 @@ use interstellar_meridian::simulation::{Command, TickReport};
 struct FixtureView;
 
 fn main() -> Result<(), String> {
-    let runtime =
-        Runtime::new(RuntimeConfig::default()).map_err(|error| format!("initialize: {error:?}"))?;
+    let runtime = Runtime::new_from_content_file(RuntimeConfig::default(), "content/fixture.json")
+        .map_err(|error| format!("initialize: {error:?}"))?;
     App::new()
         .insert_resource(runtime)
         .add_plugins(DefaultPlugins.set(WindowPlugin {

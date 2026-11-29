@@ -31,6 +31,13 @@ pub enum BootError {
     InvalidInitialState,
     InvalidSchedule,
     InvalidSeed,
+    InvalidContent,
+}
+
+#[derive(Debug)]
+pub enum ContentBootError {
+    Content(crate::content::ContentError),
+    Runtime(BootError),
 }
 
 #[derive(Resource)]
@@ -63,9 +70,58 @@ impl Runtime {
     pub fn new_seeded(
         config: RuntimeConfig,
         seed: crate::randomness::SeedConfig,
-        mut scheduled: Vec<ScheduledOperation>,
+        scheduled: Vec<ScheduledOperation>,
     ) -> Result<Self, BootError> {
-        let fixture = crate::fixture::Fixture::new(seed).map_err(|_| BootError::InvalidSeed)?;
+        let catalog = crate::content::Catalog::decode(
+            "built-in fixture",
+            include_bytes!("../content/fixture.json"),
+        )
+        .map_err(|_| BootError::InvalidContent)?;
+        Self::new_with_catalog(config, seed, scheduled, catalog, true)
+    }
+
+    /// External catalogs start with an empty instance registry. Activation is all-or-nothing.
+    pub fn new_from_content_bytes(
+        config: RuntimeConfig,
+        source: &str,
+        bytes: &[u8],
+    ) -> Result<Self, ContentBootError> {
+        let catalog =
+            crate::content::Catalog::decode(source, bytes).map_err(ContentBootError::Content)?;
+        Self::new_with_catalog(
+            config,
+            crate::randomness::SeedConfig::fixture(),
+            Vec::new(),
+            catalog,
+            false,
+        )
+        .map_err(ContentBootError::Runtime)
+    }
+
+    pub fn new_from_content_file(
+        config: RuntimeConfig,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, ContentBootError> {
+        let catalog = crate::content::Catalog::load(path).map_err(ContentBootError::Content)?;
+        Self::new_with_catalog(
+            config,
+            crate::randomness::SeedConfig::fixture(),
+            Vec::new(),
+            catalog,
+            false,
+        )
+        .map_err(ContentBootError::Runtime)
+    }
+
+    fn new_with_catalog(
+        config: RuntimeConfig,
+        seed: crate::randomness::SeedConfig,
+        mut scheduled: Vec<ScheduledOperation>,
+        catalog: crate::content::Catalog,
+        populate: bool,
+    ) -> Result<Self, BootError> {
+        let fixture = crate::fixture::Fixture::new(seed, catalog, populate)
+            .map_err(|_| BootError::InvalidSeed)?;
         let simulation = Simulation::new(config.initial_balance, config.initial_reserve)
             .ok_or(BootError::InvalidInitialState)?;
         scheduled.sort_by_key(|operation| (operation.tick, operation.sequence));
@@ -361,6 +417,16 @@ impl Runtime {
 
 pub fn build_headless(config: RuntimeConfig) -> Result<App, BootError> {
     let runtime = Runtime::new(config)?;
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins).insert_resource(runtime);
+    Ok(app)
+}
+
+pub fn build_headless_from_content_file(
+    config: RuntimeConfig,
+    path: impl AsRef<std::path::Path>,
+) -> Result<App, ContentBootError> {
+    let runtime = Runtime::new_from_content_file(config, path)?;
     let mut app = App::new();
     app.add_plugins(MinimalPlugins).insert_resource(runtime);
     Ok(app)

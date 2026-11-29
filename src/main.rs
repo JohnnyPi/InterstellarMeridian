@@ -1,9 +1,12 @@
-use interstellar_meridian::application::{Runtime, RuntimeConfig, build_headless};
+use interstellar_meridian::application::{
+    Runtime, RuntimeConfig, build_headless_from_content_file,
+};
 use interstellar_meridian::simulation::Command;
 
 fn main() -> Result<(), String> {
-    let mut app = build_headless(RuntimeConfig::default())
-        .map_err(|error| format!("initialize: {error:?}"))?;
+    let mut app =
+        build_headless_from_content_file(RuntimeConfig::default(), "content/fixture.json")
+            .map_err(|error| format!("initialize: {error:?}"))?;
     app.update();
     let mut runtime = app.world_mut().resource_mut::<Runtime>();
     runtime

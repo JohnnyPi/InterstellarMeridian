@@ -107,6 +107,14 @@ impl Registry {
         *self = candidate;
         Ok(ids)
     }
+    pub(crate) fn set_value(&mut self, id: Id, value: u64) -> Result<(), IdentityError> {
+        self.live
+            .get_mut(&id)
+            .ok_or(IdentityError::Unresolved)?
+            .facts
+            .value = value;
+        Ok(())
+    }
     pub fn clear_reference(&mut self, id: Id) -> Result<(), IdentityError> {
         self.live
             .get_mut(&id)

@@ -1,5 +1,6 @@
 //! Non-canonical generated facts and material random/identity transitions.
 use crate::{
+    content::{Catalog, DefinitionId},
     identity::{Draft, Id, Kind, Registry},
     randomness::{RandomError, SeedConfig, Stream, StreamKey, generation_tokens, material_streams},
     simulation::CommandError,
@@ -13,6 +14,11 @@ pub enum FixtureCommand {
         reject: bool,
     },
     Create(Draft),
+    CreateDefined(DefinitionId),
+    SetDefinedValue {
+        id: Id,
+        value: u64,
+    },
     Retire(Id),
     ClearReference(Id),
 }
@@ -22,6 +28,8 @@ pub struct FixtureObservation {
     pub tokens: BTreeMap<u64, u64>,
     pub streams: BTreeMap<StreamKey, u64>,
     pub registry: Registry,
+    pub catalog: Catalog,
+    pub bindings: BTreeMap<Id, DefinitionId>,
     pub attempts: u64,
     pub successes: u64,
     pub value: u64,
@@ -31,6 +39,8 @@ pub(crate) struct Fixture {
     tokens: BTreeMap<u64, u64>,
     streams: BTreeMap<StreamKey, Stream>,
     registry: Registry,
+    catalog: Catalog,
+    bindings: BTreeMap<Id, DefinitionId>,
     attempts: u64,
     successes: u64,
     value: u64,
@@ -38,7 +48,11 @@ pub(crate) struct Fixture {
     force_exhaustion: bool,
 }
 impl Fixture {
-    pub(crate) fn new(seed: SeedConfig) -> Result<Self, RandomError> {
+    pub(crate) fn new(
+        seed: SeedConfig,
+        catalog: Catalog,
+        populate: bool,
+    ) -> Result<Self, RandomError> {
         let tokens = generation_tokens(seed, &[0, 1])?;
         let streams = material_streams(
             seed,
@@ -54,20 +68,29 @@ impl Fixture {
             ],
         )?;
         let mut registry = Registry::default();
-        registry
-            .create(
-                &[Draft {
-                    kind: Kind::Object,
-                    value: 10,
-                    required: None,
-                }; 2],
-            )
-            .map_err(|_| RandomError::Exhausted)?;
+        let mut bindings = BTreeMap::new();
+        if populate {
+            // Preserve the T4.4 seeded regression fixture, using immutable definitions.
+            let alpha = DefinitionId::parse("core:fixture.alpha").ok_or(RandomError::Exhausted)?;
+            let definition = catalog.get(alpha).ok_or(RandomError::Exhausted)?;
+            let ids = registry
+                .create(
+                    &[Draft {
+                        kind: Kind::Object,
+                        value: definition.initial_value,
+                        required: None,
+                    }; 2],
+                )
+                .map_err(|_| RandomError::Exhausted)?;
+            bindings.extend(ids.into_iter().map(|id| (id, alpha)));
+        }
         Ok(Self {
             seed,
             tokens,
             streams,
             registry,
+            catalog,
+            bindings,
             attempts: 0,
             successes: 0,
             value: 10,
@@ -85,6 +108,8 @@ impl Fixture {
                 .map(|(&key, stream)| (key, stream.state()))
                 .collect(),
             registry: self.registry.clone(),
+            catalog: self.catalog.clone(),
+            bindings: self.bindings.clone(),
             attempts: self.attempts,
             successes: self.successes,
             value: self.value,
@@ -148,10 +173,39 @@ impl Fixture {
                 .create(&[draft])
                 .map(|_| ())
                 .map_err(|_| CommandError::InvalidFixture),
-            FixtureCommand::Retire(id) => self
-                .registry
-                .retire(id)
-                .map_err(|_| CommandError::InvalidFixture),
+            FixtureCommand::CreateDefined(definition_id) => {
+                let definition = self
+                    .catalog
+                    .get(definition_id)
+                    .ok_or(CommandError::InvalidFixture)?;
+                let ids = self
+                    .registry
+                    .create(&[Draft {
+                        kind: Kind::Object,
+                        value: definition.initial_value,
+                        required: None,
+                    }])
+                    .map_err(|_| CommandError::InvalidFixture)?;
+                if self.bindings.insert(ids[0], definition_id).is_some() {
+                    return Err(CommandError::IntegrityFailure);
+                }
+                Ok(())
+            }
+            FixtureCommand::SetDefinedValue { id, value } => {
+                if value > 100 || !self.bindings.contains_key(&id) {
+                    return Err(CommandError::InvalidFixture);
+                }
+                self.registry
+                    .set_value(id, value)
+                    .map_err(|_| CommandError::IntegrityFailure)
+            }
+            FixtureCommand::Retire(id) => {
+                self.registry
+                    .retire(id)
+                    .map_err(|_| CommandError::InvalidFixture)?;
+                self.bindings.remove(&id);
+                Ok(())
+            }
             FixtureCommand::ClearReference(id) => self
                 .registry
                 .clear_reference(id)
