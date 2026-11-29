@@ -7,5 +7,7 @@ pub mod fixture;
 pub mod identity;
 pub mod randomness;
 pub mod simulation;
+pub mod snapshot;
+pub mod spatial;
 
-pub const BOOTSTRAP_MESSAGE: &str = "Interstellar Meridian | T4.5 content ready";
+pub const BOOTSTRAP_MESSAGE: &str = "Interstellar Meridian | T4.6 snapshot ready";

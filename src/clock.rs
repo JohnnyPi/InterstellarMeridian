@@ -44,6 +44,11 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
+    /// Construct only inside validated snapshot restoration.
+    pub(crate) fn from_committed(tick: u64) -> Self {
+        Self { tick }
+    }
+
     pub(crate) fn tick(&self) -> u64 {
         self.tick
     }

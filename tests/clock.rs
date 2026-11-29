@@ -146,7 +146,7 @@ fn e06_explicit_sequence_not_vector_order_determines_result() {
 #[test]
 fn e07_command_precedes_due_work_and_rejection_resolves_once() {
     let mut r =
-        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(1, 0, 5)]).unwrap();
+        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(1, 1, 5)]).unwrap();
     r.submit(Command::TransferToBalance(8)).unwrap();
     let reports = r.advance(1).unwrap();
     let report = &reports[0];
@@ -167,7 +167,7 @@ fn e07_command_precedes_due_work_and_rejection_resolves_once() {
 #[test]
 fn e08_scheduled_work_waits_until_due_and_executes_once() {
     let mut r =
-        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(3, 0, 2)]).unwrap();
+        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(3, 1, 2)]).unwrap();
     assert_eq!(r.advance(2).unwrap()[1].observation.material.balance, 10);
     let due = r.advance(1).unwrap();
     assert_eq!(due[0].observation.material.balance, 12);
@@ -243,7 +243,9 @@ fn e13_invalid_advancement_and_elapsed_sample_do_not_mutate() {
 #[test]
 fn e14_duplicate_keys_and_past_due_startup_are_rejected_atomically() {
     for schedule in [
-        vec![scheduled(0, 0, 1)],
+        vec![scheduled(0, 1, 1)],
+        vec![scheduled(2, 0, 1)],
+        vec![scheduled(2, 1, 1), scheduled(3, 1, 2)],
         vec![scheduled(2, 1, 1), scheduled(2, 1, 2)],
     ] {
         assert!(matches!(
@@ -271,9 +273,9 @@ fn e14_duplicate_keys_and_past_due_startup_are_rejected_atomically() {
 fn e16_render_cadence_and_wall_pacing_match_explicit_steps() {
     let mut app = build_headless(RuntimeConfig::default()).unwrap();
     let mut paced =
-        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(2, 0, 2)]).unwrap();
+        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(2, 1, 2)]).unwrap();
     let explicit =
-        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(2, 0, 2)]).unwrap();
+        Runtime::new_with_schedule(RuntimeConfig::default(), vec![scheduled(2, 1, 2)]).unwrap();
     // Drive one runtime through the real Bevy headless App and the other directly.
     app.world_mut().insert_resource(explicit);
     app.world_mut()
@@ -313,7 +315,7 @@ fn e17_followup_created_in_tick_cannot_execute_until_next_tick() {
     r.submit_batch(&[Intent {
         sequence: 0,
         work: Work::ScheduleNext {
-            sequence: 0,
+            sequence: 1,
             command: Command::TransferToBalance(2),
         },
     }])

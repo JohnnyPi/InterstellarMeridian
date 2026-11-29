@@ -1,13 +1,18 @@
 //! Shared runtime orchestration. Only an admitted, ordered tick mutates material state.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use crate::clock::{
-    AdvanceError, Clock, ExecutionMode, MAX_EXPLICIT_STEPS, Pacer, PacingObservation,
+    AdvanceError, Clock, ExecutionMode, MAX_EXPLICIT_STEPS, Pacer, PacingObservation, QUANTUM_NS,
 };
+use crate::content::Catalog;
+use crate::fixture::{Fixture, FixtureCommand};
 use crate::simulation::{
     Command, CommandError, Intent, Observation, OperationOutcome, OperationPhase, Phase,
     ScheduledOperation, Simulation, TickObservation, TickReport, Work,
+};
+use crate::snapshot::{
+    PendingKind, PendingOperation, SNAPSHOT_SCHEMA_VERSION, Snapshot, SnapshotError, invalid,
 };
 use bevy::prelude::*;
 
@@ -50,7 +55,8 @@ pub struct Runtime {
     pacer: Pacer,
     counter: u64,
     intents: Vec<Intent>,
-    scheduled: Vec<ScheduledOperation>,
+    scheduled: Vec<PendingOperation>,
+    scheduled_high_water: u64,
     #[cfg(test)]
     fail_on_tick: Option<u64>,
 }
@@ -116,7 +122,7 @@ impl Runtime {
     fn new_with_catalog(
         config: RuntimeConfig,
         seed: crate::randomness::SeedConfig,
-        mut scheduled: Vec<ScheduledOperation>,
+        scheduled: Vec<ScheduledOperation>,
         catalog: crate::content::Catalog,
         populate: bool,
     ) -> Result<Self, BootError> {
@@ -124,14 +130,19 @@ impl Runtime {
             .map_err(|_| BootError::InvalidSeed)?;
         let simulation = Simulation::new(config.initial_balance, config.initial_reserve)
             .ok_or(BootError::InvalidInitialState)?;
+        // Translate the original transfer-only boot fixture to the shared queue.
+        let mut scheduled: Vec<_> = scheduled
+            .into_iter()
+            .map(|operation| PendingOperation {
+                tick: operation.tick,
+                sequence: operation.sequence,
+                kind: PendingKind::Transfer(operation.command),
+            })
+            .collect();
+        let scheduled_high_water = scheduled.iter().map(|op| op.sequence).max().unwrap_or(0);
+        Self::validate_queue(&fixture, 0, scheduled_high_water, &scheduled)
+            .map_err(|_| BootError::InvalidSchedule)?;
         scheduled.sort_by_key(|operation| (operation.tick, operation.sequence));
-        if scheduled.iter().any(|operation| operation.tick == 0)
-            || scheduled
-                .windows(2)
-                .any(|pair| (pair[0].tick, pair[0].sequence) == (pair[1].tick, pair[1].sequence))
-        {
-            return Err(BootError::InvalidSchedule);
-        }
         Ok(Self {
             simulation,
             fixture,
@@ -142,9 +153,158 @@ impl Runtime {
             counter: 0,
             intents: Vec::new(),
             scheduled,
+            scheduled_high_water,
             #[cfg(test)]
             fail_on_tick: None,
         })
+    }
+
+    /// Synchronous capture at a committed boundary. Accepted next-tick intents
+    /// must be resolved first: v1 persists scheduled effects, not an input buffer.
+    pub fn capture_snapshot(&self) -> Result<Snapshot, SnapshotError> {
+        if matches!(self.phase, Phase::Failed | Phase::Stopped) {
+            return Err(SnapshotError::Unavailable);
+        }
+        if !self.intents.is_empty() {
+            return Err(SnapshotError::PendingIntents);
+        }
+        self.simulation
+            .validate()
+            .map_err(|_| invalid("material", "balance/reserve invariant"))?;
+        let tick = self.clock.tick();
+        if self.counter != tick {
+            return Err(invalid("counter", "counter must equal committed tick"));
+        }
+        Self::validate_queue(
+            &self.fixture,
+            tick,
+            self.scheduled_high_water,
+            &self.scheduled,
+        )?;
+        let fixture = self.fixture.snapshot()?;
+        Ok(Snapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            content_schema_version: fixture.catalog.schema_version(),
+            quantum_ns: QUANTUM_NS,
+            tick,
+            counter: self.counter,
+            material: self.simulation.observe(),
+            fixture,
+            scheduled_high_water: self.scheduled_high_water,
+            pending: self.scheduled.clone(),
+        })
+    }
+
+    /// Validate and reconstruct an isolated candidate; no boot allocations,
+    /// material draws, admitted ticks, or presentation state are restored.
+    pub fn from_snapshot(snapshot: &Snapshot, catalog: &Catalog) -> Result<Self, SnapshotError> {
+        if snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION {
+            return Err(SnapshotError::Incompatible("snapshot schema"));
+        }
+        if snapshot.content_schema_version != 1
+            || snapshot.content_schema_version != catalog.schema_version()
+        {
+            return Err(SnapshotError::Incompatible("content schema"));
+        }
+        if snapshot.quantum_ns != QUANTUM_NS {
+            return Err(SnapshotError::Incompatible("quantum"));
+        }
+        if snapshot.fixture.seed.rng_version != 1 {
+            return Err(SnapshotError::Incompatible("rng version"));
+        }
+        if snapshot.fixture.seed.recipe_version != 1 {
+            return Err(SnapshotError::Incompatible("generation recipe"));
+        }
+        if snapshot.fixture.seed.material_version != 1 {
+            return Err(SnapshotError::Incompatible("material rules"));
+        }
+        if snapshot.counter != snapshot.tick {
+            return Err(invalid("counter", "counter must equal committed tick"));
+        }
+        let fixture = Fixture::restore(&snapshot.fixture, catalog)?;
+        let simulation = Simulation::new(snapshot.material.balance, snapshot.material.reserve)
+            .ok_or_else(|| invalid("material", "balance/reserve invariant"))?;
+        Self::validate_queue(
+            &fixture,
+            snapshot.tick,
+            snapshot.scheduled_high_water,
+            &snapshot.pending,
+        )?;
+        let mut scheduled = snapshot.pending.clone();
+        scheduled.sort_by_key(|operation| (operation.tick, operation.sequence));
+        let candidate = Self {
+            simulation,
+            fixture,
+            phase: if snapshot.tick == 0 {
+                Phase::Ready
+            } else {
+                Phase::Running
+            },
+            mode: ExecutionMode::Paused,
+            clock: Clock::from_committed(snapshot.tick),
+            pacer: Pacer::default(),
+            counter: snapshot.counter,
+            intents: Vec::new(),
+            scheduled,
+            scheduled_high_water: snapshot.scheduled_high_water,
+            #[cfg(test)]
+            fail_on_tick: None,
+        };
+        if candidate.capture_snapshot()? != snapshot.canonicalized() {
+            return Err(invalid(
+                "canonical state",
+                "restored projection differs from validated candidate",
+            ));
+        }
+        Ok(candidate)
+    }
+
+    /// Publish only a fully validated candidate. Failure cannot affect the old runtime.
+    pub fn replace_from_snapshot(
+        &mut self,
+        snapshot: &Snapshot,
+        catalog: &Catalog,
+    ) -> Result<(), SnapshotError> {
+        if self.mode != ExecutionMode::Paused {
+            return Err(SnapshotError::NotPaused);
+        }
+        if !self.intents.is_empty() {
+            return Err(SnapshotError::PendingIntents);
+        }
+        let candidate = Self::from_snapshot(snapshot, catalog)?;
+        *self = candidate;
+        Ok(())
+    }
+
+    fn validate_queue(
+        fixture: &Fixture,
+        tick: u64,
+        high_water: u64,
+        queue: &[PendingOperation],
+    ) -> Result<(), SnapshotError> {
+        let mut sequences = BTreeSet::new();
+        for op in queue {
+            if op.tick <= tick {
+                return Err(invalid(
+                    "pending.tick",
+                    format!(
+                        "sequence {} due at {} not after {tick}",
+                        op.sequence, op.tick
+                    ),
+                ));
+            }
+            if op.sequence == 0 || op.sequence > high_water || !sequences.insert(op.sequence) {
+                return Err(invalid(
+                    "pending.sequence",
+                    format!(
+                        "invalid or duplicate sequence {} with high-water {high_water}",
+                        op.sequence
+                    ),
+                ));
+            }
+            fixture.validate_pending(op.kind)?;
+        }
+        Ok(())
     }
 
     pub fn phase(&self) -> Phase {
@@ -324,38 +484,93 @@ impl Runtime {
             .target(1)
             .map_err(|_| CommandError::IntegrityFailure)?;
         self.simulation.validate()?;
-        if self.counter != self.clock.tick() || self.scheduled.iter().any(|op| op.tick < target) {
+        self.fixture
+            .validate()
+            .map_err(|_| CommandError::IntegrityFailure)?;
+        Self::validate_queue(
+            &self.fixture,
+            self.clock.tick(),
+            self.scheduled_high_water,
+            &self.scheduled,
+        )
+        .map_err(|_| CommandError::IntegrityFailure)?;
+        if self.counter != self.clock.tick()
+            || self
+                .scheduled
+                .windows(2)
+                .any(|pair| (pair[0].tick, pair[0].sequence) >= (pair[1].tick, pair[1].sequence))
+        {
             return Err(CommandError::IntegrityFailure);
         }
         // Freeze the eligible work before executing any command. Follow-ups are
         // inserted into the future queue, not the already-frozen due batch.
         let intents = std::mem::take(&mut self.intents);
         let due_count = self.scheduled.partition_point(|op| op.tick == target);
-        let due: Vec<_> = self.scheduled.drain(..due_count).collect();
+        // Preserve frozen due work while allowing a retirement to cancel it,
+        // as well as future work, during the same authoritative transition.
+        let mut due: Vec<_> = self
+            .scheduled
+            .drain(..due_count)
+            .map(|op| (op, false))
+            .collect();
+        let mut canceled = Vec::new();
         let mut outcomes = Vec::new();
         for intent in intents {
-            let result = match intent.work {
+            let resolved = match intent.work {
                 Work::Fixture(command) => self.fixture.apply(command),
-                Work::Transfer(command) => self.simulation.apply(command).map(|_| ()),
-                Work::ScheduleNext { sequence, command } => {
-                    self.schedule_followup(target, sequence, command)
-                }
+                Work::Transfer(command) => self.simulation.apply(command).map(|_| None),
+                Work::ScheduleNext { sequence, command } => self
+                    .schedule_followup(target, sequence, command)
+                    .map(|_| None),
+                Work::ScheduleIncrement { tick, id, amount } => self
+                    .schedule_effect(target, tick, PendingKind::Increment { id, amount }, None)
+                    .map(|_| None),
             };
-            if result == Err(CommandError::IntegrityFailure) {
-                return Err(CommandError::IntegrityFailure);
+            let (result, raw_word) = match resolved {
+                Ok(raw) => (Ok(()), raw),
+                Err(CommandError::IntegrityFailure) => return Err(CommandError::IntegrityFailure),
+                Err(error) => (Err(error), None),
+            };
+            if result.is_ok()
+                && let Work::Fixture(FixtureCommand::Retire(id)) = intent.work
+            {
+                for (op, canceled) in &mut due {
+                    if op.kind.target() == Some(id) {
+                        *canceled = true;
+                    }
+                }
+                self.scheduled.retain(|op| {
+                    if op.kind.target() == Some(id) {
+                        canceled.push((*op, true));
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             outcomes.push(OperationOutcome {
                 phase: OperationPhase::Command,
                 sequence: intent.sequence,
                 result,
+                raw_word,
             });
         }
         #[cfg(test)]
         if self.fail_on_tick == Some(target) {
             self.simulation.corrupt_for_test();
         }
-        for operation in due {
-            let result = self.simulation.apply(operation.command).map(|_| ());
+        due.extend(canceled);
+        // Cancellation is reported in the scheduled phase in original key order.
+        due.sort_by_key(|(op, _)| (op.tick, op.sequence));
+        for (operation, canceled) in due {
+            let result = if canceled {
+                Err(CommandError::Canceled)
+            } else {
+                match operation.kind {
+                    PendingKind::Transfer(command) => self.simulation.apply(command).map(|_| ()),
+                    PendingKind::Increment { id, amount } => self.fixture.increment(id, amount),
+                }
+            };
             if result == Err(CommandError::IntegrityFailure) {
                 return Err(CommandError::IntegrityFailure);
             }
@@ -363,6 +578,7 @@ impl Runtime {
                 phase: OperationPhase::Scheduled,
                 sequence: operation.sequence,
                 result,
+                raw_word: None,
             });
         }
         // Bounded autonomous fixture phase, independent of player requests.
@@ -371,6 +587,16 @@ impl Runtime {
             .checked_add(1)
             .ok_or(CommandError::IntegrityFailure)?;
         self.simulation.validate()?;
+        self.fixture
+            .validate()
+            .map_err(|_| CommandError::IntegrityFailure)?;
+        Self::validate_queue(
+            &self.fixture,
+            target,
+            self.scheduled_high_water,
+            &self.scheduled,
+        )
+        .map_err(|_| CommandError::IntegrityFailure)?;
         self.counter = next_counter;
         self.clock.commit(target);
         self.phase = Phase::Running;
@@ -387,23 +613,45 @@ impl Runtime {
         command: Command,
     ) -> Result<(), CommandError> {
         let tick = target.checked_add(1).ok_or(CommandError::InvalidOrdering)?;
-        let index = self
-            .scheduled
-            .binary_search_by_key(&(tick, sequence), |op| (op.tick, op.sequence));
-        match index {
-            Ok(_) => Err(CommandError::InvalidOrdering),
-            Err(index) => {
-                self.scheduled.insert(
-                    index,
-                    ScheduledOperation {
-                        tick,
-                        sequence,
-                        command,
-                    },
-                );
-                Ok(())
-            }
+        // The old fixture field is now an explicit expectation of S+1, not
+        // a caller-selected sequence. Actual allocation is always here.
+        self.schedule_effect(target, tick, PendingKind::Transfer(command), Some(sequence))
+    }
+
+    fn schedule_effect(
+        &mut self,
+        current_tick: u64,
+        tick: u64,
+        kind: PendingKind,
+        expected: Option<u64>,
+    ) -> Result<(), CommandError> {
+        let sequence = self
+            .scheduled_high_water
+            .checked_add(1)
+            .ok_or(CommandError::InvalidOrdering)?;
+        if tick <= current_tick || expected.is_some_and(|expected| expected != sequence) {
+            return Err(CommandError::InvalidOrdering);
         }
+        self.fixture
+            .validate_pending(kind)
+            .map_err(|_| CommandError::InvalidFixture)?;
+        let index = match self
+            .scheduled
+            .binary_search_by_key(&(tick, sequence), |op| (op.tick, op.sequence))
+        {
+            Ok(_) => return Err(CommandError::IntegrityFailure),
+            Err(index) => index,
+        };
+        self.scheduled.insert(
+            index,
+            PendingOperation {
+                tick,
+                sequence,
+                kind,
+            },
+        );
+        self.scheduled_high_water = sequence;
+        Ok(())
     }
 
     pub fn stop(&mut self) {
@@ -456,6 +704,67 @@ mod tests {
         ));
         assert_eq!(runtime.phase(), Phase::Failed);
         assert_eq!(runtime.last_committed_tick(), 0);
+        assert_eq!(
+            runtime.fixture_observation(),
+            Err(CommandError::IntegrityFailure)
+        );
+        assert_eq!(runtime.advance(1), Err(AdvanceError::IntegrityFailure));
+    }
+
+    #[test]
+    fn i19_p02_handoff_failure_after_switch_quarantines() {
+        use crate::{
+            content::DefinitionId,
+            identity::{Draft, Id, Kind},
+            snapshot::Representation,
+            spatial::Location,
+        };
+        let mut runtime = Runtime::new(RuntimeConfig::default()).unwrap();
+        let system = Id::new(3).unwrap();
+        let object = Id::new(4).unwrap();
+        runtime
+            .submit_batch(&[Intent {
+                sequence: 0,
+                work: Work::Fixture(FixtureCommand::Create(Draft {
+                    kind: Kind::System,
+                    value: 0,
+                    required: None,
+                })),
+            }])
+            .unwrap();
+        runtime.advance(1).unwrap();
+        let topology = runtime.fixture_observation().unwrap().topology;
+        let location =
+            Location::new(&topology, system, [1e13, 0.0, 0.0], [0.125, 0.0, 0.0]).unwrap();
+        runtime
+            .submit_batch(&[Intent {
+                sequence: 0,
+                work: Work::Fixture(FixtureCommand::CreatePlaced {
+                    definition: DefinitionId::parse("core:fixture.alpha").unwrap(),
+                    location,
+                    draw_from: None,
+                }),
+            }])
+            .unwrap();
+        runtime.advance(1).unwrap();
+        let writer = runtime.fixture_observation().unwrap().placements[&object].writer(object);
+        runtime.fixture.fail_after_handoff_for_test();
+        runtime
+            .submit_batch(&[Intent {
+                sequence: 0,
+                work: Work::Fixture(FixtureCommand::Handoff {
+                    writer,
+                    target: Representation::Active,
+                    location,
+                }),
+            }])
+            .unwrap();
+        assert!(
+            matches!(runtime.advance(1), Err(AdvanceError::Fatal { committed }) if committed.is_empty())
+        );
+        assert_eq!(runtime.last_committed_tick(), 2);
+        assert_eq!(runtime.phase(), Phase::Failed);
+        assert_eq!(runtime.capture_snapshot(), Err(SnapshotError::Unavailable));
         assert_eq!(
             runtime.fixture_observation(),
             Err(CommandError::IntegrityFailure)

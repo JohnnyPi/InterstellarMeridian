@@ -20,6 +20,7 @@ pub enum CommandError {
     IntegrityFailure,
     InvalidOrdering,
     InvalidFixture,
+    Canceled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,12 @@ pub enum Work {
         sequence: u64,
         command: Command,
     },
+    /// Allocate the next world-local scheduled sequence on committed admission.
+    ScheduleIncrement {
+        tick: u64,
+        id: crate::identity::Id,
+        amount: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +73,8 @@ pub struct OperationOutcome {
     pub phase: OperationPhase,
     pub sequence: u64,
     pub result: Result<(), CommandError>,
+    /// Raw material draw, if the committed operation explicitly consumes one.
+    pub raw_word: Option<u64>,
 }
 
 /// Committed fixture observation, not a persistence format.
