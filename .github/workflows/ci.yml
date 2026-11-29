@@ -23,7 +23,11 @@ jobs:
           persist-credentials: false
       - name: Install pinned toolchain
         shell: pwsh
-        run: rustup show
+        run: |
+          rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --component rust-src --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify locked offline after fetch
         shell: pwsh
         run: ./scripts/verify.ps1 -Profile '${{ matrix.profile }}' -Jobs 1 -Fetch
